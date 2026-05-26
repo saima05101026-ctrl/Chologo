@@ -34,7 +34,10 @@ import {
   Footprints,
   Bus,
   MessageSquare,
-  Lock
+  Lock,
+  Zap,
+  Shield,
+  Crown
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -67,6 +70,30 @@ const comfortLevels = [
   { id: "luxury", label: "Luxury", description: "Private Car, Uber Premium", icon: Car, color: "bg-gold/10 text-gold border-gold/30" },
 ]
 
+const tripModes = [
+  {
+    id: "budget",
+    label: "Budget Savior",
+    description: "Maximize value — w₁ = 0.45 weighted to budget fit",
+    icon: Zap,
+    color: "border-coral/40 bg-coral/5 text-coral",
+  },
+  {
+    id: "balanced",
+    label: "Balanced",
+    description: "Equal weights across all 5 scoring factors",
+    icon: Shield,
+    color: "border-primary/40 bg-primary/5 text-primary",
+  },
+  {
+    id: "comfort",
+    label: "Max Comfort",
+    description: "Distance + comfort prioritized — w₂ & w₄ boosted",
+    icon: Crown,
+    color: "border-gold/40 bg-gold/5 text-gold",
+  },
+]
+
 const suggestedPrompts = [
   "Street food crawl under 500 taka with local vibes",
   "Chill cafe hopping with good WiFi for remote work",
@@ -91,6 +118,7 @@ export default function PlanPage() {
   const [groupSize, setGroupSize] = useState("solo")
   const [comfortLevel, setComfortLevel] = useState("standard")
   const [location, setLocation] = useState("")
+  const [tripMode, setTripMode] = useState("balanced")
 
   // Total steps depends on input method
   const totalSteps = useNaturalInput ? 1 : 4
@@ -127,6 +155,22 @@ export default function PlanPage() {
     }
     
     setIsGenerating(true)
+    // Persist plan inputs for the results page
+    try {
+      localStorage.setItem(
+        "chologo-last-plan",
+        JSON.stringify({
+          tripMode,
+          budget: budget[0],
+          comfortLevel,
+          selectedTypes,
+          selectedTime,
+          groupSize,
+          location,
+          naturalInput: useNaturalInput ? naturalInput : "",
+        })
+      )
+    } catch {}
     // Simulate AI processing
     await new Promise((resolve) => setTimeout(resolve, 2000))
     incrementPlansGenerated()
@@ -420,6 +464,42 @@ export default function PlanPage() {
                   </div>
                 </div>
 
+                {/* Trip Mode Selection */}
+                <div className="space-y-4">
+                  <label className="text-sm font-medium flex items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-primary" />
+                    Optimization mode
+                  </label>
+                  <p className="text-xs text-muted-foreground -mt-2">
+                    Tells our scoring engine how to weight budget, distance, safety, comfort, and rating.
+                  </p>
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    {tripModes.map((mode) => (
+                      <button
+                        key={mode.id}
+                        onClick={() => setTripMode(mode.id)}
+                        className={cn(
+                          "relative p-4 rounded-xl border-2 transition-all text-left",
+                          tripMode === mode.id
+                            ? mode.color + " border-current"
+                            : "border-border hover:border-primary/30"
+                        )}
+                      >
+                        {tripMode === mode.id && (
+                          <div className="absolute top-2 right-2 w-5 h-5 rounded-full bg-primary text-primary-foreground flex items-center justify-center">
+                            <Check className="h-3 w-3" />
+                          </div>
+                        )}
+                        <mode.icon className="h-6 w-6 mb-2" />
+                        <p className="text-sm font-semibold">{mode.label}</p>
+                        <p className="text-[11px] text-muted-foreground mt-1 leading-snug">
+                          {mode.description}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 {/* Info Box */}
                 <div className="p-4 rounded-xl bg-primary/5 border border-primary/20">
                   <p className="text-sm text-muted-foreground">
@@ -523,6 +603,10 @@ export default function PlanPage() {
                     <p className="text-muted-foreground">
                       <span className="font-medium text-foreground">Comfort:</span>{" "}
                       {comfortLevels.find(c => c.id === comfortLevel)?.label}
+                    </p>
+                    <p className="text-muted-foreground">
+                      <span className="font-medium text-foreground">Mode:</span>{" "}
+                      {tripModes.find(m => m.id === tripMode)?.label}
                     </p>
                   </div>
                 </div>

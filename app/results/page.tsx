@@ -1,9 +1,10 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Header } from "@/components/header"
 import { Footer } from "@/components/footer"
+import { ScoreBreakdown, type ScoreFactors } from "@/components/results/score-breakdown"
 
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -23,12 +24,27 @@ import {
   Check,
   Navigation,
   Wallet,
-  Users
+  Users,
+  Zap
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 // Mock curated results data
-const curatedOptions = [
+const curatedOptions: Array<{
+  id: number
+  title: string
+  description: string
+  duration: string
+  budget: string
+  rating: number
+  reviews: number
+  matchScore: number
+  image: string
+  tags: { label: string; icon: typeof Droplets; type: string }[]
+  stops: { name: string; type: string; time: string; duration: string }[]
+  scores: ScoreFactors
+  fomo?: { label: string; expires: string }
+}> = [
   {
     id: 1,
     title: "Old Dhaka Heritage & Food Trail",
@@ -51,6 +67,8 @@ const curatedOptions = [
       { name: "Shankhari Bazaar", type: "Culture", time: "2:30 PM", duration: "1h" },
       { name: "Al Razzaque", type: "Food", time: "4:00 PM", duration: "45m" },
     ],
+    scores: { budget: 96, distance: 88, safety: 94, comfort: 78, rating: 98 },
+    fomo: { label: "Puran Dhaka Food Festival inside this route", expires: "Tonight only" },
   },
   {
     id: 2,
@@ -74,6 +92,7 @@ const curatedOptions = [
       { name: "Dhaka Art Center", type: "Art", time: "3:00 PM", duration: "1h" },
       { name: "The Daily Star Centre", type: "Shopping", time: "4:30 PM", duration: "1h" },
     ],
+    scores: { budget: 72, distance: 92, safety: 96, comfort: 95, rating: 88 },
   },
   {
     id: 3,
@@ -97,8 +116,15 @@ const curatedOptions = [
       { name: "Dhanmondi Lake", type: "Walk", time: "7:00 PM", duration: "45m" },
       { name: "Star Kabab", type: "Dinner", time: "8:00 PM", duration: "1h" },
     ],
+    scores: { budget: 99, distance: 80, safety: 82, comfort: 65, rating: 90 },
   },
 ]
+
+const modeLabels: Record<string, string> = {
+  budget: "Budget Savior Mode",
+  balanced: "Balanced Mode",
+  comfort: "Max Comfort Mode",
+}
 
 // Weather banner data
 const weatherData = {
@@ -113,6 +139,17 @@ export default function ResultsPage() {
   const [selectedOption, setSelectedOption] = useState<number | null>(null)
   const [expandedCard, setExpandedCard] = useState<number | null>(1)
   const [likedOptions, setLikedOptions] = useState<number[]>([])
+  const [tripMode, setTripMode] = useState<string>("balanced")
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("chologo-last-plan")
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed?.tripMode) setTripMode(parsed.tripMode)
+      }
+    } catch {}
+  }, [])
 
   const toggleLike = (id: number) => {
     setLikedOptions((prev) =>
@@ -151,6 +188,25 @@ export default function ResultsPage() {
                 <Sparkles className="h-3 w-3" />
                 Weather-Optimized
               </Badge>
+            </div>
+          </div>
+
+          {/* Mode Banner */}
+          <div className="mb-8 flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-card border border-border/50">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Scoring engine optimization</p>
+                <p className="font-semibold text-sm">{modeLabels[tripMode] || "Balanced Mode"}</p>
+              </div>
+            </div>
+            <div className="text-xs text-muted-foreground">
+              Weights:{" "}
+              {tripMode === "budget" && <span className="font-mono">w₁=0.45 budget-priority</span>}
+              {tripMode === "comfort" && <span className="font-mono">w₂+w₄ boosted distance/comfort</span>}
+              {tripMode === "balanced" && <span className="font-mono">w₁..w₅ = 0.20 each</span>}
             </div>
           </div>
 
@@ -215,6 +271,12 @@ export default function ResultsPage() {
 
                         {/* Smart Tags */}
                         <div className="flex flex-wrap gap-2 mb-4">
+                          {option.fomo && (
+                            <Badge className="gap-1.5 text-xs bg-gold/20 text-foreground border-gold/40 animate-pulse">
+                              <Zap className="h-3 w-3" />
+                              {option.fomo.label} · {option.fomo.expires}
+                            </Badge>
+                          )}
                           {option.tags.map((tag) => (
                             <Badge
                               key={tag.label}
@@ -288,6 +350,11 @@ export default function ResultsPage() {
 
                   {expandedCard === option.id && (
                     <div className="px-6 pb-6 animate-in slide-in-from-top-2 duration-200">
+                      {/* Multi-criteria Score Breakdown */}
+                      <div className="mb-6">
+                        <ScoreBreakdown scores={option.scores} mode={modeLabels[tripMode]} />
+                      </div>
+
                       {/* Mini Timeline */}
                       <div className="relative pl-8 space-y-4">
                         {option.stops.map((stop, stopIndex) => (

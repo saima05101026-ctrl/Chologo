@@ -6,6 +6,7 @@ import { Header } from "@/components/header"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
+import { LiveInterventions } from "@/components/itinerary/live-interventions"
 import { 
   ArrowLeft,
   MapPin,
@@ -172,6 +173,7 @@ export default function ItineraryPage() {
 
       <div className="pt-24 pb-32 lg:pt-32">
         <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <LiveInterventions />
           <div className="grid lg:grid-cols-[280px_1fr_320px] gap-8">
             
             {/* Left Sidebar - Trip Info */}
