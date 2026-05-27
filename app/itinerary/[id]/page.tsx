@@ -1,12 +1,14 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useParams, useRouter } from "next/navigation"
 import { Header } from "@/components/header"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { LiveInterventions } from "@/components/itinerary/live-interventions"
+import { CholoMap } from "@/components/cholo-map"
+import { createClient } from "@/lib/supabase/client"
 import { 
   ArrowLeft,
   MapPin,
@@ -134,12 +136,52 @@ const itineraryData = {
 export default function ItineraryPage() {
   const params = useParams()
   const router = useRouter()
+  const [trip, setTrip] = useState<any>(null)
+  const [loading, setLoading] = useState(true)
   const [completedStops, setCompletedStops] = useState<number[]>([])
   const [showAllStops, setShowAllStops] = useState(false)
-  const [selectedStop, setSelectedStop] = useState<typeof itineraryData.stops[0] | null>(null)
+  const [selectedStop, setSelectedStop] = useState<any | null>(null)
   const [chatMessage, setChatMessage] = useState("")
   const [chatMessages, setChatMessages] = useState<Array<{role: 'user' | 'assistant', content: string}>>([])
   const [isChatOpen, setIsChatOpen] = useState(false)
+
+  useEffect(() => {
+    const fetchTrip = async () => {
+      try {
+        const supabase = await createClient()
+        const { data: { user } } = await supabase.auth.getUser()
+        
+        if (!user) {
+          router.push('/login')
+          return
+        }
+
+        // Fetch trip with stops from Supabase
+        const { data: tripData } = await supabase
+          .from('trips')
+          .select(`
+            *,
+            trip_stops (*)
+          `)
+          .eq('id', params.id as string)
+          .eq('user_id', user.id)
+          .single()
+
+        if (tripData) {
+          setTrip({
+            ...tripData,
+            stops: (tripData.trip_stops || []).sort((a: any, b: any) => a.position - b.position),
+          })
+        }
+      } catch (err) {
+        console.error('[v0] Trip fetch error:', err)
+      } finally {
+        setLoading(false)
+      }
+    }
+
+    fetchTrip()
+  }, [params.id, router])
 
   const toggleComplete = (stopId: number) => {
     setCompletedStops((prev) =>
@@ -235,8 +277,27 @@ export default function ItineraryPage() {
               </div>
             </div>
 
-            {/* Center - Route Timeline */}
-            <div className="relative">
+            {/* Center - Map & Route Timeline */}
+            <div className="space-y-6">
+              {/* Interactive Live Map */}
+              {trip && trip.stops && trip.stops.length > 0 ? (
+                <div className="rounded-2xl overflow-hidden border border-border shadow-sm">
+                  <CholoMap
+                    stops={trip.stops.map((s: any, idx: number) => ({
+                      lat: s.lat,
+                      lng: s.lng,
+                      name: s.name,
+                      order: idx + 1,
+                    }))}
+                    startLat={trip.start_lat || 23.7631}
+                    startLng={trip.start_lng || 90.3826}
+                    trafficLevel={trip.weather_summary?.includes('Heavy') ? 'heavy' : trip.weather_summary?.includes('Moderate') ? 'moderate' : 'light'}
+                  />
+                </div>
+              ) : null}
+
+              {/* Route Timeline */}
+              <div className="relative">
               <div className="relative pl-12">
                 {visibleStops.map((stop, index) => {
                   const isCompleted = completedStops.includes(stop.id)

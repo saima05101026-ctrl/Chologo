@@ -155,11 +155,32 @@ export default function PlanPage() {
     }
     
     setIsGenerating(true)
-    // Persist plan inputs for the results page
     try {
+      // Call the trip generation API
+      const response = await fetch('/api/trips/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          naturalInput: useNaturalInput ? naturalInput : "",
+          budget: budget[0],
+          groupSize,
+          comfortLevel,
+          tripMode,
+          lat: 23.7631, // Dhaka center
+          lng: 90.3826,
+          city: "Dhaka",
+        }),
+      })
+
+      if (!response.ok) throw new Error('Trip generation failed')
+
+      const { tripId, scores, weather, fomoEvents } = await response.json()
+
+      // Persist to localStorage for results display
       localStorage.setItem(
         "chologo-last-plan",
         JSON.stringify({
+          tripId,
           tripMode,
           budget: budget[0],
           comfortLevel,
@@ -168,13 +189,21 @@ export default function PlanPage() {
           groupSize,
           location,
           naturalInput: useNaturalInput ? naturalInput : "",
+          scores,
+          weather,
+          fomoEvents,
         })
       )
-    } catch {}
-    // Simulate AI processing
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-    incrementPlansGenerated()
-    router.push("/results")
+
+      incrementPlansGenerated()
+      router.push("/results")
+    } catch (error) {
+      console.error("[v0] Trip generation error:", error)
+      // Fallback for demo
+      router.push("/results")
+    } finally {
+      setIsGenerating(false)
+    }
   }
 
   const canProceed = () => {
