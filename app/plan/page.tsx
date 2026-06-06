@@ -1,11 +1,12 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { Header } from "@/components/header"
 import { Footer } from "@/components/footer"
 import { useAuth } from "@/contexts/auth-context"
+import { canUseGuestTrial, incrementGuestTrial, getGuestTrialsUsed, resetGuestTrials } from "@/lib/cholo/guest"
 
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -94,6 +95,14 @@ const tripModes = [
   },
 ]
 
+function deriveDurationFromTimeSlots(slots: string[]): '1-2' | '2-4' | '4-6' | '6-8' {
+  if (slots.length === 0) return '4-6'
+  if (slots.length > 1) return '6-8'
+  if (slots[0] === 'afternoon') return '4-6'
+  if (slots[0] === 'morning' || slots[0] === 'evening') return '2-4'
+  return '4-6'
+}
+
 const suggestedPrompts = [
   "Street food crawl under 500 taka with local vibes",
   "Chill cafe hopping with good WiFi for remote work",
@@ -107,6 +116,7 @@ export default function PlanPage() {
   const { isAuthenticated, canGeneratePlan, incrementPlansGenerated, freePlansRemaining } = useAuth()
   const [step, setStep] = useState(1)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [generateError, setGenerateError] = useState<string | null>(null)
   const [useNaturalInput, setUseNaturalInput] = useState(false)
   const [showLimitModal, setShowLimitModal] = useState(false)
   
@@ -119,6 +129,22 @@ export default function PlanPage() {
   const [comfortLevel, setComfortLevel] = useState("standard")
   const [location, setLocation] = useState("")
   const [tripMode, setTripMode] = useState("balanced")
+
+  // DEVELOPMENT: Auto-reset guest trials on page load for easier testing
+  useEffect(() => {
+    // Only reset trials automatically when an explicit dev flag is enabled.
+    // Prevents accidental resets during normal testing or user navigation.
+    if (typeof window !== 'undefined' && process.env.NEXT_PUBLIC_ALLOW_UNLIMITED_PLANS === 'true') {
+      resetGuestTrials()
+      const isAuth = isAuthenticated
+      const trialsAfterReset = getGuestTrialsUsed()
+      console.log('======= PLAN PAGE MOUNTED (DEV RESET) =======')
+      console.log('isAuthenticated:', isAuth)
+      console.log('Guest trials after reset:', trialsAfterReset)
+      console.log('canUseGuestTrial():', canUseGuestTrial())
+      console.log('==================================')
+    }
+  }, [isAuthenticated])
 
   // Total steps depends on input method
   const totalSteps = useNaturalInput ? 1 : 4
@@ -148,59 +174,99 @@ export default function PlanPage() {
   }
 
   const handleGenerate = async () => {
-    // Check if user can generate a plan
-    if (!canGeneratePlan()) {
-      setShowLimitModal(true)
-      return
+    console.log('======= GENERATE CLICKED =======')
+    console.log('isAuthenticated:', isAuthenticated)
+    console.log('Guest trials used:', getGuestTrialsUsed())
+    console.log('Can use trial?:', canUseGuestTrial())
+    
+    // Rule 1: If user is authenticated, bypass all trial limits and grant unlimited access
+    if (!isAuthenticated) {
+      // Rule 2 & 3: If guest, check trial limit
+      console.log('[Guest Check] User is NOT authenticated')
+      console.log(`[Guest Trial] Used: ${getGuestTrialsUsed()}/2`)
+      if (!canUseGuestTrial()) {
+        // If guest has used 2+ trials, show login wall
+        console.log('[Guest Trial] Limit reached - redirecting to login')
+        console.log('==================================')
+        router.push('/login')
+        return
+      }
+      console.log('[Guest Trial] Can proceed - under limit')
+    } else {
+      console.log('[Authenticated] Unlimited access - bypassing trial limits')
     }
+    console.log('==================================')
     
     setIsGenerating(true)
+    setGenerateError(null)
     try {
-      // Call the trip generation API
+      const requestBody = {
+        naturalInput: useNaturalInput ? naturalInput : "",
+        budget: budget[0],
+        groupSize,
+        comfortLevel,
+        tripMode,
+        lat: 23.7631,
+        lng: 90.3826,
+        city: "Dhaka",
+        ...(!useNaturalInput && {
+          categories: selectedTypes,
+          duration: deriveDurationFromTimeSlots(selectedTime),
+          timeOfDay: selectedTime[0] ?? "any",
+          location,
+        }),
+      }
+
       const response = await fetch('/api/trips/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          naturalInput: useNaturalInput ? naturalInput : "",
-          budget: budget[0],
-          groupSize,
-          comfortLevel,
-          tripMode,
-          lat: 23.7631, // Dhaka center
-          lng: 90.3826,
-          city: "Dhaka",
-        }),
+        body: JSON.stringify(requestBody),
       })
 
-      if (!response.ok) throw new Error('Trip generation failed')
+      const result = await response.json()
+      if (!response.ok || !result.success) {
+        const errMsg = result.error || 'Trip generation failed'
+        setGenerateError(errMsg)
+        throw new Error(errMsg)
+      }
 
-      const { tripId, scores, weather, fomoEvents } = await response.json()
+      const { tripId, trip, tripOptions, guest, scores, weather, fomoEvents, assistantNarrative } = result
 
-      // Persist to localStorage for results display
-      localStorage.setItem(
-        "chologo-last-plan",
-        JSON.stringify({
-          tripId,
-          tripMode,
-          budget: budget[0],
-          comfortLevel,
-          selectedTypes,
-          selectedTime,
-          groupSize,
-          location,
-          naturalInput: useNaturalInput ? naturalInput : "",
-          scores,
-          weather,
-          fomoEvents,
-        })
-      )
+      const lastPlan = {
+        tripId,
+        trip,
+        tripOptions,
+        tripMode,
+        budget: budget[0],
+        comfortLevel,
+        selectedTypes,
+        selectedTime,
+        groupSize,
+        location,
+        naturalInput: useNaturalInput ? naturalInput : "",
+        scores,
+        weather,
+        fomoEvents,
+        guest,
+        assistantNarrative,
+        savedTrips: {},
+      }
 
-      incrementPlansGenerated()
-      router.push("/results")
+      if (guest) {
+        incrementGuestTrial()
+      }
+
+      localStorage.setItem("chologo-last-plan", JSON.stringify(lastPlan))
+
+      if (isAuthenticated) {
+        incrementPlansGenerated()
+      }
+      router.push(guest ? '/results' : '/results')
     } catch (error) {
       console.error("[v0] Trip generation error:", error)
-      // Fallback for demo
-      router.push("/results")
+      setGenerateError((prev) =>
+        prev ?? (error instanceof Error ? error.message : 'Trip generation failed')
+      )
     } finally {
       setIsGenerating(false)
     }
@@ -639,6 +705,12 @@ export default function PlanPage() {
                     </p>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {generateError && (
+              <div className="mt-6 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                {generateError}
               </div>
             )}
 

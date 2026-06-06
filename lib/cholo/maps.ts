@@ -1,30 +1,7 @@
-import { Loader } from '@googlemaps/js-api-loader'
-
 /**
- * Google Maps Service
- * Handles Places API, Directions API (routing + traffic), Distance Matrix
- * Lazy-loads the Maps SDK on first use.
+ * OpenStreetMap & OSRM Service
+ * Replaces Google Maps for Places API, Directions API (routing), Distance Matrix
  */
-
-let mapsLoader: Loader | null = null
-let mapsInstance: typeof google.maps | null = null
-
-function getLoader() {
-  if (!mapsLoader) {
-    mapsLoader = new Loader({
-      apiKey: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || '',
-      version: 'weekly',
-      libraries: ['places', 'geometry'],
-    })
-  }
-  return mapsLoader
-}
-
-export async function getMapsAPI() {
-  if (mapsInstance) return mapsInstance
-  mapsInstance = await getLoader().load()
-  return mapsInstance
-}
 
 export interface MapsPlace {
   id: string
@@ -38,9 +15,34 @@ export interface MapsPlace {
   photoUrl?: string
 }
 
+// One-at-a-time queue so we never exceed 1 req/sec (Nominatim TOS)
+let geocodePromise: Promise<void> = Promise.resolve()
+async function rateLimitedFetch(url: string): Promise<Response> {
+  geocodePromise = geocodePromise.then(() => new Promise((r) => setTimeout(r, 1100)))
+  await geocodePromise
+  return fetch(url, { headers: { 'User-Agent': 'CholoGo/1.0' } })
+}
+
+export async function reverseGeocode(lat: number, lng: number): Promise<string | null> {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&addressdetails=1`
+    const response = await rateLimitedFetch(url)
+    if (!response.ok) return null
+    const data = await response.json()
+    if (data?.display_name) return data.display_name
+    if (data?.address) {
+      const a = data.address
+      const parts = [a.road, a.house_number, a.suburb, a.city_district, a.city, a.postcode].filter(Boolean)
+      return parts.join(', ') || null
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
 /**
- * Search for places using Google Places API.
- * Used to augment or validate database places.
+ * Search for places using Nominatim (OpenStreetMap).
  */
 export async function searchPlaces(
   query: string,
@@ -48,38 +50,41 @@ export async function searchPlaces(
   radius: number = 5000
 ): Promise<MapsPlace[]> {
   try {
-    const maps = await getMapsAPI()
-    const service = new maps.places.PlacesService(document.createElement('div'))
+    // Nominatim doesn't perfectly support radius without bounding boxes, but we can use viewbox
+    // Roughly 1 deg ~ 111km. 5km radius ~ 0.045 deg.
+    const delta = radius / 111000
+    const viewbox = `${location.lng - delta},${location.lat + delta},${location.lng + delta},${location.lat - delta}`
 
-    return new Promise((resolve, reject) => {
-      service.nearbySearch(
-        {
-          location: new maps.LatLng(location.lat, location.lng),
-          radius,
-          keyword: query,
-          type: 'point_of_interest',
-        },
-        (results, status) => {
-          if (status === maps.places.PlacesServiceStatus.OK && results) {
-            resolve(
-              results.map((place) => ({
-                id: place.place_id || Math.random().toString(),
-                name: place.name || '',
-                lat: place.geometry?.location?.lat() || 0,
-                lng: place.geometry?.location?.lng() || 0,
-                rating: place.rating || 0,
-                reviews: place.user_ratings_total || 0,
-                types: place.types || [],
-                formattedAddress: place.formatted_address || '',
-                photoUrl: place.photos?.[0]?.getUrl({ maxWidth: 400 }),
-              }))
-            )
-          } else {
-            reject(new Error(`Places search failed: ${status}`))
-          }
-        }
-      )
+    const url = new URL('https://nominatim.openstreetmap.org/search')
+    url.searchParams.append('q', query)
+    url.searchParams.append('format', 'json')
+    url.searchParams.append('viewbox', viewbox)
+    url.searchParams.append('bounded', '1')
+    url.searchParams.append('limit', '20')
+
+    const response = await fetch(url.toString(), {
+      headers: {
+        'User-Agent': 'CholoGo/1.0',
+      },
     })
+
+    if (!response.ok) {
+      throw new Error(`Nominatim search failed: ${response.statusText}`)
+    }
+
+    const results = await response.json()
+
+    return results.map((place: any) => ({
+      id: place.place_id.toString(),
+      name: place.name || place.display_name.split(',')[0],
+      lat: parseFloat(place.lat),
+      lng: parseFloat(place.lon),
+      rating: 4.0, // Nominatim doesn't provide ratings, returning placeholder
+      reviews: 100, // Placeholder
+      types: [place.type || place.class],
+      formattedAddress: place.display_name,
+      photoUrl: undefined, // Nominatim doesn't provide photos
+    }))
   } catch (err) {
     console.error('[CholoGo] Places search error:', err)
     return []
@@ -89,7 +94,7 @@ export async function searchPlaces(
 export interface DirectionsResult {
   duration: number // minutes
   distance: number // meters
-  polyline: string
+  polyline: any
   steps: Array<{
     instruction: string
     distance: number
@@ -98,9 +103,18 @@ export interface DirectionsResult {
   trafficLevel?: 'light' | 'moderate' | 'heavy'
 }
 
+const OSRM_PROFILE_MAP: Record<string, string> = {
+  DRIVING: 'car',
+  driving: 'car',
+  TRANSIT: 'car', // OSRM doesn't have transit, fallback to car
+  transit: 'car',
+  WALKING: 'foot',
+  walking: 'foot',
+}
+
 /**
- * Get directions between two points with live traffic.
- * Used to calculate travel time and detect congestion for interventions.
+ * Get directions between two points.
+ * Uses OSRM public API.
  */
 export async function getDirections(
   from: { lat: number; lng: number },
@@ -108,53 +122,42 @@ export async function getDirections(
   travelMode: 'DRIVING' | 'TRANSIT' | 'WALKING' = 'DRIVING'
 ): Promise<DirectionsResult | null> {
   try {
-    const maps = await getMapsAPI()
-    const service = new maps.DirectionsService()
+    const profile = OSRM_PROFILE_MAP[travelMode] || 'car'
+    const coordinates = `${from.lng},${from.lat};${to.lng},${to.lat}`
+    const url = `https://router.project-osrm.org/route/v1/${profile}/${coordinates}?overview=full&steps=true&geometries=geojson`
 
-    return new Promise((resolve) => {
-      service.route(
-        {
-          origin: new maps.LatLng(from.lat, from.lng),
-          destination: new maps.LatLng(to.lat, to.lng),
-          travelMode: maps.TravelMode[travelMode],
-          drivingOptions:
-            travelMode === 'DRIVING'
-              ? {
-                  departureTime: new Date(),
-                  trafficModel: 'pessimistic',
-                }
-              : undefined,
-        },
-        (result, status) => {
-          if (status === maps.DirectionsStatus.OK && result?.routes[0]) {
-            const leg = result.routes[0].legs[0]
-            const trafficLevel =
-              leg.duration_in_traffic && leg.duration_in_traffic.value
-                ? leg.duration_in_traffic.value > leg.duration.value * 1.3
-                  ? 'heavy'
-                  : leg.duration_in_traffic.value > leg.duration.value * 1.1
-                    ? 'moderate'
-                    : 'light'
-                : 'light'
+    const response = await fetch(url)
+    if (!response.ok) {
+      console.warn(`[CholoGo] OSRM Directions failed: ${response.statusText}`)
+      return null
+    }
 
-            resolve({
-              duration: Math.ceil(leg.duration.value / 60),
-              distance: leg.distance.value,
-              polyline: result.routes[0].overview_polyline.points,
-              steps: (leg.steps || []).map((step) => ({
-                instruction: step.instructions.replace(/<[^>]*>/g, ''), // strip HTML
-                distance: step.distance.value,
-                duration: Math.ceil(step.duration.value / 60),
-              })),
-              trafficLevel,
-            })
-          } else {
-            console.warn(`[CholoGo] Directions failed: ${status}`)
-            resolve(null)
-          }
+    const data = await response.json()
+    if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) {
+      return null
+    }
+
+    const route = data.routes[0]
+    const leg = route.legs[0]
+
+    return {
+      duration: Math.ceil(route.duration / 60), // Convert seconds to minutes
+      distance: route.distance, // Keep meters
+      polyline: route.geometry, // Polyline string
+      steps: (leg.steps || []).map((step: any) => {
+        // Construct a basic instruction since OSRM returns maneuver objects
+        let instruction = step.maneuver.type
+        if (step.maneuver.modifier) instruction += ` ${step.maneuver.modifier}`
+        if (step.name) instruction += ` onto ${step.name}`
+        
+        return {
+          instruction,
+          distance: step.distance,
+          duration: Math.ceil(step.duration / 60),
         }
-      )
-    })
+      }),
+      trafficLevel: 'light', // OSRM doesn't provide live traffic
+    }
   } catch (err) {
     console.error('[CholoGo] Directions error:', err)
     return null
@@ -163,7 +166,7 @@ export async function getDirections(
 
 /**
  * Distance Matrix: calculate travel times to multiple destinations.
- * Used for route optimization.
+ * Uses OSRM Table API.
  */
 export async function getDistanceMatrix(
   from: { lat: number; lng: number },
@@ -171,38 +174,78 @@ export async function getDistanceMatrix(
   travelMode: 'driving' | 'transit' | 'walking' = 'driving'
 ): Promise<Map<number, { distance: number; duration: number }> | null> {
   try {
-    const maps = await getMapsAPI()
-    const service = new maps.DistanceMatrixService()
+    const profile = OSRM_PROFILE_MAP[travelMode] || 'car'
+    const destCoords = destinations.map((d) => `${d.lng},${d.lat}`).join(';')
+    const coordinates = `${from.lng},${from.lat};${destCoords}`
+    
+    // OSRM table api url format: {profile}/{coordinates}
+    // We specify sources=0 (the first coordinate) and destinations=1..n
+    const destIndices = Array.from({ length: destinations.length }, (_, i) => i + 1).join(';')
+    const url = `https://router.project-osrm.org/table/v1/${profile}/${coordinates}?sources=0&destinations=${destIndices}&annotations=duration,distance`
 
-    return new Promise((resolve) => {
-      service.getDistanceMatrix(
-        {
-          origins: [new maps.LatLng(from.lat, from.lng)],
-          destinations: destinations.map((d) => new maps.LatLng(d.lat, d.lng)),
-          travelMode: maps.TravelMode[travelMode.toUpperCase()],
-          trafficModel: 'pessimistic',
-          departureTime: new Date(),
-        },
-        (response, status) => {
-          if (status === maps.DistanceMatrixStatus.OK && response) {
-            const result = new Map()
-            response.rows[0].elements.forEach((element, idx) => {
-              if (element.status === maps.DistanceMatrixElementStatus.OK) {
-                result.set(idx, {
-                  distance: element.distance.value,
-                  duration: Math.ceil(element.duration.value / 60),
-                })
-              }
-            })
-            resolve(result)
-          } else {
-            resolve(null)
-          }
-        }
-      )
+    const response = await fetch(url)
+    if (!response.ok) {
+      console.warn(`[CholoGo] OSRM Table failed: ${response.statusText}`)
+      return null
+    }
+
+    const data = await response.json()
+    if (data.code !== 'Ok') {
+      return null
+    }
+
+    const result = new Map<number, { distance: number; duration: number }>()
+    
+    const durations = data.durations?.[0] || []
+    const distances = data.distances?.[0] || []
+
+    destinations.forEach((_, idx) => {
+      const duration = durations[idx]
+      const distance = distances[idx]
+      if (duration !== null && distance !== null && duration !== undefined && distance !== undefined) {
+        result.set(idx, {
+          distance: distance,
+          duration: Math.ceil(duration / 60),
+        })
+      }
     })
+
+    return result
   } catch (err) {
     console.error('[CholoGo] Distance Matrix error:', err)
+    return null
+  }
+}
+
+export interface RouteLeg {
+  distance: number
+  duration: number
+}
+
+/**
+ * Route through a sequence of waypoints in one OSRM call.
+ * Returns per-leg duration (minutes) and distance (meters).
+ */
+export async function getRouteLegs(
+  waypoints: Array<{ lat: number; lng: number }>,
+  profile: 'driving' | 'walking' = 'driving'
+): Promise<RouteLeg[] | null> {
+  if (waypoints.length < 2) return null
+  try {
+    const coords = waypoints.map((p) => `${p.lng},${p.lat}`).join(';')
+    const url = `https://router.project-osrm.org/route/v1/${profile}/${coords}?overview=false&steps=false&annotations=true`
+
+    const res = await fetch(url)
+    if (!res.ok) return null
+    const data = await res.json()
+    if (data.code !== 'Ok' || !data.routes?.[0]?.legs) return null
+
+    return data.routes[0].legs.map((leg: { distance: number; duration: number }) => ({
+      distance: leg.distance,
+      duration: Math.ceil(leg.duration / 60),
+    }))
+  } catch (err) {
+    console.error('[CholoGo] Route legs error:', err)
     return null
   }
 }

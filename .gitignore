@@ -1,4 +1,30 @@
-# v0 runtime files
+node_modules/
+.next/
+.env
+.env.local
+.env.*.local
+dist/
+build/
+out/
+coverage/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.DS_Store
+.vscode/
+/.turbo
+/.parcel-cache
+.cache/
+public/static/
+/.idea/
+/.husky/_/
+*.pem
+*.key
+/*.sqlite
+/.env
+/.env.*# v0 runtime files
 __v0_runtime_loader.js
 __v0_devtools.tsx
 __v0_jsx-dev-runtime.ts

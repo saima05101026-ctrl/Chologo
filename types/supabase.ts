@@ -64,6 +64,9 @@ export type Database = {
           open_hour: number
           close_hour: number
           safety_score: number
+          popularity_score: number
+          hidden_gem_score: number
+          local_favorite: boolean
           created_at: string
         }
         Insert: {
@@ -86,6 +89,9 @@ export type Database = {
           open_hour?: number
           close_hour?: number
           safety_score?: number
+          popularity_score?: number
+          hidden_gem_score?: number
+          local_favorite?: boolean
           created_at?: string
         }
         Update: {
@@ -108,6 +114,9 @@ export type Database = {
           open_hour?: number
           close_hour?: number
           safety_score?: number
+          popularity_score?: number
+          hidden_gem_score?: number
+          local_favorite?: boolean
           created_at?: string
         }
       }

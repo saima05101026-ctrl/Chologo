@@ -4,6 +4,8 @@
 // where each subscore is in [0,1].
 
 import type {
+  BudgetAllocation,
+  CostLevel,
   DBPlace,
   PlaceCategory,
   ScoreFactors,
@@ -59,22 +61,22 @@ function budgetScore(place: DBPlace, perStopBudget: number) {
   const avg = (place.cost_min + place.cost_max) / 2
   if (perStopBudget <= 0) return 0.5
   if (avg <= perStopBudget) {
-    // Reward staying under budget but not by being too cheap
-    return clamp01(0.7 + 0.3 * (avg / perStopBudget))
+    // Under budget → full score. No penalty for being cheap.
+    return 1
   }
-  // Penalty for going over
+  // Penalty for going over — linear decay to 0 at 3x over budget
   const overshoot = (avg - perStopBudget) / perStopBudget
-  return clamp01(1 - overshoot)
+  return clamp01(1 - overshoot * 0.5)
 }
 
-// Distance subscore — closer = better, decays after 5km
+// Distance subscore — closer = better, decays after 3km
 function distanceScore(
   place: DBPlace,
   start: { lat: number; lng: number }
 ) {
   const km = haversineKm(start, { lat: place.lat, lng: place.lng })
-  // 0 km → 1.0, 5 km → 0.5, 15 km → 0.0
-  return clamp01(1 - km / 15)
+  // 0 km → 1.0, 3 km → 0.5, 8 km → 0.0
+  return clamp01(1 - km / 8)
 }
 
 // Safety subscore — derived from place + weather + time
@@ -123,12 +125,22 @@ function ratingScore(place: DBPlace) {
   return clamp01((adjusted - 2.5) / 2.5) // map 2.5..5 → 0..1
 }
 
+function hiddenGemAdjustment(place: DBPlace): number {
+  const hiddenGem = (place.hidden_gem_score ?? 0) / 100
+  const popularity = (place.popularity_score ?? Math.min(100, (place.rating_count ?? 0) / 8)) / 100
+  const localFavorite = place.local_favorite ? 0.15 : 0
+  const lowReviewHighRating = place.rating_count < 20 && place.avg_rating >= 4.3 ? 0.1 : 0
+  const raw = hiddenGem * 0.8 + localFavorite + lowReviewHighRating - popularity * 0.06
+  return Math.max(-0.1, Math.min(0.35, raw))
+}
+
 export interface ScoreContext {
   start: { lat: number; lng: number }
   perStopBudget: number
   weather: WeatherSnapshot
   hourOfDay: number
   comfortPref: "low" | "mixed" | "high"
+  requestedArea?: string | null
 }
 
 export function scorePlace(
@@ -141,14 +153,17 @@ export function scorePlace(
   const s = safetyScore(place, ctx.weather, ctx.hourOfDay)
   const c = comfortScore(place, ctx.weather, ctx.comfortPref)
   const r = ratingScore(place)
+  const areaBonus = ctx.requestedArea && place.area && place.area.toLowerCase().includes(ctx.requestedArea.toLowerCase()) ? 0.25 : 0
   const match =
     weights.w_budget * b +
     weights.w_distance * d +
     weights.w_safety * s +
     weights.w_comfort * c +
-    weights.w_rating * r
+    weights.w_rating * r +
+    hiddenGemAdjustment(place) +
+    areaBonus
   return {
-    match: Math.round(match * 100),
+    match: Math.round(clamp01(match) * 100),
     factors: {
       budget: Math.round(b * 100),
       distance: Math.round(d * 100),
@@ -201,5 +216,157 @@ export function filterByCategories(
   cats: PlaceCategory[]
 ): DBPlace[] {
   if (!cats || cats.length === 0) return places
-  return places.filter((p) => cats.includes(p.category))
+  const filtered = places.filter((p) => cats.includes(p.category))
+  return filtered.length > 0 ? filtered : places
+}
+
+export function perStopBudget(
+  totalBudget: number,
+  duration: string,
+  groupSize = 1
+): number {
+  return budgetAllocation(totalBudget, duration, groupSize).perStop
+}
+
+export function stopCountRange(duration: string): { min: number; max: number } {
+  const ranges: Record<string, { min: number; max: number }> = {
+    "1-2": { min: 3, max: 4 },
+    "2-4": { min: 4, max: 6 },
+    "4-6": { min: 5, max: 8 },
+    "6-8": { min: 7, max: 10 },
+  }
+  return ranges[duration] ?? ranges["4-6"]
+}
+
+export function budgetAllocation(
+  totalBudget: number,
+  duration: string,
+  groupSize = 1
+): BudgetAllocation {
+  const stopRange = stopCountRange(duration)
+  const plannedStops = Math.max(stopRange.min, Math.round((stopRange.min + stopRange.max) / 2))
+  const safeGroupSize = Math.max(groupSize, 1)
+  const food = totalBudget * 0.35
+  const transport = totalBudget * 0.25
+  const activities = totalBudget * 0.25
+  const emergency = totalBudget * 0.15
+
+  return {
+    food: Math.round(food),
+    transport: Math.round(transport),
+    activities: Math.round(activities),
+    emergency: Math.round(emergency),
+    perStop: Math.round((totalBudget * 0.6 / plannedStops) / safeGroupSize),
+  }
+}
+
+const COST_LEVEL_TO_BUDGET_FACTOR: Record<CostLevel, number> = {
+  1: 0.5,
+  2: 1,
+  3: 2,
+  4: 4,
+}
+
+function fitsBudget(place: DBPlace, budgetPerStop: number): boolean {
+  const avg = (place.cost_min + place.cost_max) / 2
+  if (place.cost_level) {
+    const factor = COST_LEVEL_TO_BUDGET_FACTOR[place.cost_level]
+    return avg <= budgetPerStop * factor
+  }
+  return avg <= budgetPerStop * 2.0
+}
+
+export type ScoredPlace = DBPlace & { matchScore?: number }
+
+const DEFAULT_MAX_CATEGORY_SHARE = 0.4
+
+export function optimizeRoute(
+  places: ScoredPlace[],
+  options: {
+    startLat: number
+    startLng: number
+    hoursAvailable: number
+    budgetPerStop: number
+    maxCategoryShare?: number
+    fomoAreas?: Set<string>
+  }
+) {
+  const { startLat, startLng, hoursAvailable, budgetPerStop, maxCategoryShare = DEFAULT_MAX_CATEGORY_SHARE, fomoAreas } = options
+  const durationKey =
+    hoursAvailable <= 2 ? "1-2" :
+    hoursAvailable <= 4 ? "2-4" :
+    hoursAvailable <= 6 ? "4-6" :
+    "6-8"
+  const { min: minStops, max: ruleMaxStops } = stopCountRange(durationKey)
+  const stopDurationMin = hoursAvailable >= 6 ? 40 : 50
+  const maxTravel = hoursAvailable >= 6 ? 20 : 15
+  const maxStops = Math.min(ruleMaxStops, Math.max(minStops, Math.floor((hoursAvailable * 60) / (stopDurationMin + 10))))
+
+  const remaining = [...places]
+  const stops: ScoredPlace[] = []
+  let current = { lat: startLat, lng: startLng }
+  let minutesUsed = 0
+  const selectedCategories = new Map<string, number>()
+
+  while (
+    remaining.length > 0 &&
+    stops.length < maxStops &&
+    (minutesUsed < hoursAvailable * 60 || stops.length < minStops)
+  ) {
+    const candidates = remaining.filter((p) => fitsBudget(p, budgetPerStop))
+    const pool = candidates.length > 0 ? candidates : remaining
+
+    const lastCategory = stops.length > 0 ? stops[stops.length - 1].category : null
+
+    const scored = pool.map((p) => {
+      const baseScore = p.matchScore ?? 0
+      const dist = haversineKm(current, { lat: p.lat, lng: p.lng })
+      const distScore =
+        dist < 0.3 ? -15 :
+        dist < 1 ? 3 + (dist / 1) * 5 :
+        dist < 2 ? 8 + ((dist - 1) / 1) * 4 :
+        dist < 3 ? 12 - ((dist - 2) / 1) * 12 :
+        dist < 4 ? 0 - ((dist - 3) / 1) * 10 :
+        dist < 5 ? -10 - ((dist - 4) / 1) * 10 :
+        -30
+      const catCount = selectedCategories.get(p.category) ?? 0
+      const maxForCat = Math.max(1, Math.floor(maxStops * maxCategoryShare))
+      const diversityPenalty = catCount >= maxForCat ? -999 : catCount >= 1 ? -5 : 5
+      const repeatPenalty = lastCategory && p.category === lastCategory ? -15 : 0
+      const gemBonus = (p.hidden_gem_score ?? 0) * 0.4
+      const popBonus = (p.popularity_score ?? 50) > 70 ? 3 : 0
+      const fomoBonus = fomoAreas?.has((p.area ?? '').toLowerCase()) ? 8 : 0
+
+      return {
+        place: p,
+        score: baseScore + distScore + diversityPenalty + repeatPenalty + gemBonus + popBonus + fomoBonus,
+      }
+    })
+
+    const sortedByDiversity = [...scored].sort((a, b) => {
+      const aOver = selectedCategories.get(a.place.category) ?? 0
+      const bOver = selectedCategories.get(b.place.category) ?? 0
+      if (aOver !== bOver) return aOver - bOver
+      return b.score - a.score
+    })
+
+    const next = sortedByDiversity[0]?.place
+    if (!next) break
+
+    const idx = remaining.indexOf(next)
+    if (idx === -1) break
+
+    remaining.splice(idx, 1)
+    selectedCategories.set(next.category, (selectedCategories.get(next.category) ?? 0) + 1)
+
+    const travelMin = Math.max(
+      5,
+      Math.min(maxTravel, Math.round((haversineKm(current, { lat: next.lat, lng: next.lng }) / 15) * 60))
+    )
+    minutesUsed += stopDurationMin + travelMin
+    stops.push(next)
+    current = { lat: next.lat, lng: next.lng }
+  }
+
+  return { stops }
 }

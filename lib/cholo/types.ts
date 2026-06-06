@@ -24,18 +24,22 @@ export type TravelMode =
   | "bus"
   | "car"
 
+export type CostLevel = 1 | 2 | 3 | 4
+
 export interface DBPlace {
   id: string
   name: string
   category: PlaceCategory
   city: string
   area: string | null
+  address: string | null
   lat: number
   lng: number
   description: string | null
   cover_image: string | null
   cost_min: number
   cost_max: number
+  cost_level?: CostLevel | null
   avg_rating: number
   rating_count: number
   indoor: boolean
@@ -43,6 +47,10 @@ export interface DBPlace {
   open_hour: number
   close_hour: number
   safety_score: number
+  popularity_score?: number | null
+  hidden_gem_score?: number | null
+  local_favorite?: boolean | null
+  source?: "supabase" | "osm" | "ai" | "fallback"
 }
 
 export interface ScoreFactors {
@@ -124,4 +132,34 @@ export interface TrafficStatus {
   level: "clear" | "moderate" | "heavy" | "severe"
   multiplier: number
   reason: string
+}
+
+export interface SearchQuery {
+  city: string
+  area?: string | null
+  categories: PlaceCategory[]
+  center: { lat: number; lng: number }
+  radiusKm?: number
+  limit?: number
+}
+
+export interface PlaceProvider {
+  searchPlaces(query: SearchQuery): Promise<DBPlace[]>
+}
+
+export interface BudgetAllocation {
+  food: number
+  transport: number
+  activities: number
+  emergency: number
+  perStop: number
+}
+
+export interface TravelEstimate {
+  distance: number
+  duration: number
+  route?: unknown
+  cost: number
+  traffic: TrafficStatus
+  source: "openrouteservice" | "heuristic"
 }

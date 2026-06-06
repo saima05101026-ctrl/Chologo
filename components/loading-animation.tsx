@@ -182,13 +182,9 @@ export function LoadingAnimation({ onComplete, duration = 6000 }: LoadingAnimati
             <div
               key={i}
               className={cn(
-                "w-2.5 h-2.5 rounded-full bg-primary transition-all duration-300",
-                stage >= 7 ? "opacity-100" : "opacity-0"
+                "w-2.5 h-2.5 rounded-full bg-primary animate-bounce",
+                i === 1 ? "delay-100" : i === 2 ? "delay-200" : "delay-0"
               )}
-              style={{
-                animation: stage >= 7 ? "bounce-dot 1s infinite" : "none",
-                animationDelay: `${i * 150}ms`,
-              }}
             />
           ))}
         </div>

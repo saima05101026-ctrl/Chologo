@@ -1,139 +1,121 @@
 'use client'
 
-import React, { useEffect, useRef, useState } from 'react'
-import { Loader } from '@googlemaps/js-api-loader'
+import React, { useEffect, useRef } from 'react'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
 
 interface CholoMapProps {
-  stops: Array<{ lat: number; lng: number; name: string; order: number }>
+  stops: Array<{ lat: number; lng: number; name: string; order: number; category?: string; est_cost?: number }>
   startLat: number
   startLng: number
   trafficLevel?: 'light' | 'moderate' | 'heavy'
+  className?: string
+  onUserLocation?: (lat: number, lng: number) => void
 }
 
-export function CholoMap({ stops, startLat, startLng, trafficLevel }: CholoMapProps) {
+export function CholoMap({ stops, startLat, startLng, trafficLevel, className, onUserLocation }: CholoMapProps) {
   const mapRef = useRef<HTMLDivElement>(null)
-  const [map, setMap] = useState<google.maps.Map | null>(null)
-  const [directionsRenderer, setDirectionsRenderer] =
-    useState<google.maps.DirectionsRenderer | null>(null)
+  const mapInstanceRef = useRef<L.Map | null>(null)
+  const userMarkerRef = useRef<L.Marker | null>(null)
+  const geoRequestedRef = useRef(false)
 
   useEffect(() => {
-    if (!mapRef.current || !process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY) return
+    if (!mapRef.current) return
 
-    const loader = new Loader({
-      apiKey: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY,
-      version: 'weekly',
-      libraries: ['places', 'routes'],
-    })
+    if (!mapInstanceRef.current) {
+      mapInstanceRef.current = L.map(mapRef.current).setView([startLat, startLng], 13)
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors'
+      }).addTo(mapInstanceRef.current)
+    }
 
-    loader.load().then((google) => {
-      const mapInstance = new google.maps.Map(mapRef.current!, {
-        zoom: 13,
-        center: { lat: startLat, lng: startLng },
-        mapTypeId: 'roadmap',
-        styles: [
-          {
-            featureType: 'poi',
-            elementType: 'labels',
-            stylers: [{ visibility: 'on' }],
-          },
-        ],
-      })
+    const map = mapInstanceRef.current
 
-      // Add start marker
-      new google.maps.Marker({
-        position: { lat: startLat, lng: startLng },
-        map: mapInstance,
-        title: 'Start',
-        icon: 'http://maps.google.com/mapfiles/ms/icons/green-dot.png',
-      })
-
-      // Add stop markers
-      stops.forEach((stop, idx) => {
-        const color =
-          idx === 0
-            ? 'blue'
-            : idx === stops.length - 1
-              ? 'red'
-              : 'yellow'
-
-        new google.maps.Marker({
-          position: { lat: stop.lat, lng: stop.lng },
-          map: mapInstance,
-          title: `${stop.order}. ${stop.name}`,
-          label: `${stop.order}`,
-          icon: `http://maps.google.com/mapfiles/ms/icons/${color}-dot.png`,
-        })
-      })
-
-      // Draw polyline connecting stops
-      if (stops.length > 1) {
-        const polylineStops = [
-          { lat: startLat, lng: startLng },
-          ...stops.sort((a, b) => a.order - b.order).map((s) => ({ lat: s.lat, lng: s.lng })),
-        ]
-
-        new google.maps.Polyline({
-          path: polylineStops,
-          geodesic: true,
-          strokeColor:
-            trafficLevel === 'heavy'
-              ? '#FF5555'
-              : trafficLevel === 'moderate'
-                ? '#FFB84D'
-                : '#4CAF50',
-          strokeOpacity: 0.7,
-          strokeWeight: 3,
-          map: mapInstance,
-        })
+    // Clear dynamic layers but keep the user location marker
+    map.eachLayer((layer) => {
+      if (layer === userMarkerRef.current) return
+      if (layer instanceof L.Marker || layer instanceof L.Polyline) {
+        map.removeLayer(layer)
       }
-
-      setMap(mapInstance)
     })
+
+    const createIcon = (color: string, label: string) => L.divIcon({
+      html: `<div style="background-color: ${color}; width: 24px; height: 24px; border-radius: 50%; color: white; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold; border: 2px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.3);">${label}</div>`,
+      className: '',
+      iconSize: [24, 24],
+      iconAnchor: [12, 12]
+    })
+
+    L.marker([startLat, startLng], { icon: createIcon('#4CAF50', 'S') })
+      .bindPopup('Start')
+      .addTo(map)
+
+    stops.forEach((stop, idx) => {
+      const color = idx === 0 ? '#2196F3' : idx === stops.length - 1 ? '#F44336' : '#FFB84D'
+      const costStr = stop.est_cost ? ` | ৳${stop.est_cost}` : ''
+      L.marker([stop.lat, stop.lng], { icon: createIcon(color, stop.order.toString()) })
+        .bindPopup(`<b>${stop.order}. ${stop.name}</b>${stop.category ? `<br>${stop.category}` : ''}${costStr}`)
+        .addTo(map)
+    })
+
+    // Fetch and draw route using OSRM
+    if (stops.length > 0) {
+      const sorted = [...stops].sort((a, b) => a.order - b.order)
+      const allPoints = [{ lat: startLat, lng: startLng }, ...sorted]
+      const coordinates = allPoints.map(p => `${p.lng},${p.lat}`).join(';')
+      
+      const url = `https://router.project-osrm.org/route/v1/car/${coordinates}?overview=full&geometries=geojson`
+      
+      fetch(url)
+        .then(res => res.json())
+        .then(data => {
+          if (data.code === 'Ok' && data.routes && data.routes[0]) {
+            const route = data.routes[0]
+            const latLngs = route.geometry.coordinates.map((c: any) => [c[1], c[0]])
+            const strokeColor = trafficLevel === 'heavy' ? '#FF5555' : trafficLevel === 'moderate' ? '#FFB84D' : '#4CAF50'
+            
+            const polyline = L.polyline(latLngs, {
+              color: strokeColor,
+              weight: 5,
+              opacity: 0.8,
+            }).addTo(map)
+
+            map.fitBounds(polyline.getBounds(), { padding: [20, 20] })
+          }
+        })
+        .catch(err => console.error('[CholoMap] Route fetch error:', err))
+    }
+
+    // Ensure map dimensions are correct (needed when rendered inside flex containers)
+    requestAnimationFrame(() => map.invalidateSize())
+
+    // Request user location once
+    if (!geoRequestedRef.current && navigator.geolocation) {
+      geoRequestedRef.current = true
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const { latitude, longitude } = position.coords
+          if (!map) return
+          if (userMarkerRef.current) map.removeLayer(userMarkerRef.current)
+          const marker = L.marker([latitude, longitude], {
+            icon: L.divIcon({
+              html: '<div style="width:18px;height:18px;background:#3B82F6;border:3px solid white;border-radius:50%;box-shadow:0 0 0 4px rgba(59,130,246,0.35);"></div>',
+              className: '',
+              iconSize: [18, 18],
+              iconAnchor: [9, 9],
+            }),
+          })
+            .bindPopup('<b>Your Location</b>')
+            .addTo(map)
+          userMarkerRef.current = marker
+          onUserLocation?.(latitude, longitude)
+        },
+        () => { /* permission denied or unavailable — silently ignore */ },
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
+      )
+    }
   }, [startLat, startLng, stops, trafficLevel])
 
-  // Draw directions with traffic overlay
-  useEffect(() => {
-    if (!map || stops.length < 2) return
-
-    const directionsService = new google.maps.DirectionsService()
-    const renderer = new google.maps.DirectionsRenderer({
-      map,
-      suppressMarkers: true,
-      polylineOptions: {
-        strokeColor:
-          trafficLevel === 'heavy'
-            ? '#FF5555'
-            : trafficLevel === 'moderate'
-              ? '#FFB84D'
-              : '#4CAF50',
-        strokeWeight: 4,
-      },
-    })
-
-    const sortedStops = [...stops].sort((a, b) => a.order - b.order)
-    const waypoints = sortedStops.slice(0, -1).map((s) => ({ location: new google.maps.LatLng(s.lat, s.lng) }))
-    const destination = sortedStops[sortedStops.length - 1]
-
-    directionsService.route(
-      {
-        origin: new google.maps.LatLng(startLat, startLng),
-        destination: new google.maps.LatLng(destination.lat, destination.lng),
-        waypoints,
-        travelMode: google.maps.TravelMode.DRIVING,
-        drivingOptions: {
-          departureTime: new Date(),
-          trafficModel: google.maps.TrafficModel.PESSIMISTIC,
-        },
-        optimizeWaypoints: false,
-      },
-      (result, status) => {
-        if (status === google.maps.DirectionsStatus.OK && result) {
-          renderer.setDirections(result)
-          setDirectionsRenderer(renderer)
-        }
-      }
-    )
-  }, [map, stops, startLat, startLng, trafficLevel])
-
-  return <div ref={mapRef} className="w-full h-[500px] rounded-2xl border border-border shadow-lg" />
+  // Explicitly return div without dynamically rendering Leaflet CSS here
+  return <div ref={mapRef} className={className ?? "w-full h-[500px] rounded-2xl border border-border shadow-lg z-0 relative"} />
 }

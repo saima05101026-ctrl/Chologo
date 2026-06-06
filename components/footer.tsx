@@ -4,21 +4,14 @@ import { MapPin, Mail, Phone, Facebook, Instagram, Twitter } from "lucide-react"
 const footerLinks = {
   explore: [
     { label: "Popular Spots", href: "/explore" },
-    { label: "Food Tours", href: "/explore/food" },
-    { label: "Heritage Walks", href: "/explore/heritage" },
-    { label: "Nightlife", href: "/explore/nightlife" },
   ],
   company: [
     { label: "About Us", href: "/about" },
     { label: "How It Works", href: "/#how-it-works" },
-    { label: "Become a Partner", href: "/partners" },
-    { label: "Careers", href: "/careers" },
   ],
   support: [
-    { label: "Help Center", href: "/help" },
-    { label: "Safety", href: "/safety" },
-    { label: "Terms of Service", href: "/terms" },
-    { label: "Privacy Policy", href: "/privacy" },
+    { label: "Terms of Service", href: "#" },
+    { label: "Privacy Policy", href: "#" },
   ],
 }
 
@@ -60,7 +53,7 @@ export function Footer() {
             <h4 className="font-display font-semibold mb-4">Explore</h4>
             <ul className="space-y-3">
               {footerLinks.explore.map((link) => (
-                <li key={link.href}>
+                <li key={link.label}>
                   <Link href={link.href} className="text-sm text-muted-foreground hover:text-foreground transition-colors">
                     {link.label}
                   </Link>
@@ -74,7 +67,7 @@ export function Footer() {
             <h4 className="font-display font-semibold mb-4">Company</h4>
             <ul className="space-y-3">
               {footerLinks.company.map((link) => (
-                <li key={link.href}>
+                <li key={link.label}>
                   <Link href={link.href} className="text-sm text-muted-foreground hover:text-foreground transition-colors">
                     {link.label}
                   </Link>
@@ -88,7 +81,7 @@ export function Footer() {
             <h4 className="font-display font-semibold mb-4">Support</h4>
             <ul className="space-y-3">
               {footerLinks.support.map((link) => (
-                <li key={link.href}>
+                <li key={link.label}>
                   <Link href={link.href} className="text-sm text-muted-foreground hover:text-foreground transition-colors">
                     {link.label}
                   </Link>

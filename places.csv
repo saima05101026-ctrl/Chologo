@@ -1,0 +1,2 @@
+name,category,area,lat,lng,description,cost_min,cost_max,avg_rating,rating_count,indoor,ac_available,open_hour,close_hour,safety_score
+# Example: fill rows below. lat/lng can be auto-resolved with enrich-places-v2.ts

@@ -1,6 +1,6 @@
 import { generateObject } from 'ai'
-import { google } from '@ai-sdk/google'
 import { z } from 'zod'
+import { openRouterModel, OPENROUTER_MAX_OUTPUT_TOKENS } from '@/lib/cholo/ai-config'
 
 /**
  * Natural Language Parser ("The Voice")
@@ -34,7 +34,8 @@ export async function parseNaturalLanguage(
 ): Promise<TripSpec> {
   try {
     const { object } = await generateObject({
-      model: google('gemini-3-flash'),
+      model: openRouterModel(),
+      maxOutputTokens: OPENROUTER_MAX_OUTPUT_TOKENS,
       schema: TripSpecSchema,
       prompt: `
 You are a travel planning assistant for CholoGo, a Dhaka trip generator. 
@@ -72,41 +73,4 @@ Budget should be realistic for Dhaka activities.
  * Generate a natural language description of a scored itinerary.
  * Used for the chat companion to explain why a trip scored well.
  */
-export async function generateTripNarrative(
-  title: string,
-  stops: Array<{ name: string; category: string; estCost: number }>,
-  scores: {
-    budget: number
-    distance: number
-    safety: number
-    comfort: number
-    rating: number
-  }
-) {
-  const prompt = `
-You are CholoGo's AI companion. Explain why this trip is a great choice in 2-3 sentences, conversational tone.
 
-Trip: "${title}"
-Stops: ${stops.map((s) => `${s.name} (${s.category}, ৳${s.estCost})`).join(', ')}
-
-Score breakdown:
-- Budget fit: ${scores.budget}/100
-- Distance efficiency: ${scores.distance}/100
-- Safety: ${scores.safety}/100
-- Comfort: ${scores.comfort}/100
-- Ratings: ${scores.rating}/100
-
-Be encouraging and highlight the best aspects!
-`
-
-  try {
-    const { text } = await generateObject({
-      model: google('gemini-3-flash'),
-      schema: z.object({ narrative: z.string() }),
-      prompt,
-    })
-    return text || 'This is a great itinerary!'
-  } catch {
-    return 'This itinerary has been crafted just for you!'
-  }
-}

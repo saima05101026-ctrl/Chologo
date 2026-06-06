@@ -16,15 +16,15 @@ NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=[your-google-maps-api-key]
 ```
 Get this from Google Cloud Console with Places API, Directions API, and Distance Matrix API enabled.
 
-### Vercel AI Gateway (for Gemini NLP)
-The AI Gateway is zero-config in v0. Models like `google/gemini-3-flash` work automatically.
-If using external LLM providers, add:
+### OpenRouter (Gemini NLP + trip generation)
+Trip parsing, place discovery, and assistant narratives use `@openrouter/ai-sdk-provider` with model `google/gemini-2.5-flash` (override via `OPENROUTER_MODEL` in `.env.local`).
 ```
-AI_GATEWAY_API_KEY=[if-using-paid-providers]
+OPENROUTER_API_KEY=sk-or-[your-openrouter-api-key]
 ```
+Get a key from [openrouter.ai](https://openrouter.ai). `GOOGLE_GENERATIVE_AI_API_KEY` is not required for this pipeline.
 
 ### Weather API
-Open-Meteo is free and requires no key. It's already configured in `lib/cholo/weather.ts`.
+WeatherAPI.com (requires `WEATHERAPI_KEY` in `.env.local`). Configured in `lib/cholo/weather.ts`. Get a free key at https://www.weatherapi.com/signup.aspx
 
 ## Database Schema
 
@@ -97,7 +97,7 @@ Located in `lib/cholo/nlp.ts`. Uses Gemini to parse natural language → JSON tr
 
 ### Live APIs
 - **Google Maps** — Places, Directions, Distance Matrix for routing
-- **Open-Meteo** — Weather forecasts and rain detection
+- **WeatherAPI.com** — Weather forecasts and rain detection (requires WEATHERAPI_KEY)
 - **Vercel AI Gateway** — Gemini for NLP & trip narratives
 
 ## Testing
